@@ -125,13 +125,11 @@ public static class TuiApplication
             finally { refreshing = false; }
         }
 
-        // Terminal.Gui selects the last button by default, so cancellation goes last.
-        bool Confirm(string titleText, string text) => MessageBox.Query(app, titleText, text, "确认", "取消") == 0;
         void StopSelected()
         {
             var job = Selected();
             if (job is null || job.Execution?.IsCompleted == true) return;
-            if (Confirm("停止任务", $"确定停止 {job.ShortLabel}？\n已提交的内容会保留。")) job.Stop();
+            if (Confirm(app, "停止任务", $"确定停止 {job.ShortLabel}？\n已提交的内容会保留。")) job.Stop();
         }
 
         Action("添加", () => { AddTask(app, jobs, proxy, ct, demo: demo); Refresh(); });
@@ -142,7 +140,7 @@ public static class TuiApplication
         {
             var job = Selected();
             if (job?.Execution?.IsCompleted != true) return;
-            if (!Confirm("移除任务", $"确定从列表移除 {job.ShortLabel}？")) return;
+            if (!Confirm(app, "移除任务", $"确定从列表移除 {job.ShortLabel}？")) return;
             jobs.Remove(job);
             job.Dispose();
             taskList.SelectedItem = jobs.Count == 0 ? null : 0;
@@ -172,7 +170,7 @@ public static class TuiApplication
         window.IsRunningChanging += (_, e) =>
         {
             if (!e.NewValue && !smoke && !ct.IsCancellationRequested)
-                e.Cancel = !Confirm("退出程序", $"确定退出 UnipusHelper.NET？\n{jobs.Count(x => x.Execution?.IsCompleted == false)} 个进行中的任务将停止。");
+                e.Cancel = !Confirm(app, "退出程序", $"确定退出 UnipusHelper.NET？\n{jobs.Count(x => x.Execution?.IsCompleted == false)} 个进行中的任务将停止。");
         };
         window.KeyDown += (_, key) =>
         {
@@ -238,6 +236,27 @@ public static class TuiApplication
         _ => state
     };
 
+    // Terminal.Gui selects the last button by default, so cancellation goes last.
+    private static bool Confirm(IApplication app, string titleText, string text) =>
+        MessageBox.Query(app, titleText, text, "确认", "取消") == 0;
+
+    public static CheckBox CreateExtraUnitsCheckBox(Func<bool> confirm)
+    {
+        var checkBox = new CheckBox
+        {
+            Text = " 完成目标外的单元",
+            X = 12,
+            Y = 9,
+            SchemeName = BaseScheme
+        };
+        checkBox.ValueChanging += (_, e) =>
+        {
+            if (e.NewValue == CheckState.Checked && e.CurrentValue != CheckState.Checked && !confirm())
+                e.Handled = true;
+        };
+        return checkBox;
+    }
+
     private static void AddTask(IApplication app, List<LearningJob> jobs, string? proxy, CancellationToken ct, bool preview = false, bool demo = false)
     {
         using var dialog = new Window
@@ -246,7 +265,7 @@ public static class TuiApplication
             X = Pos.Center(),
             Y = Pos.Center(),
             Width = Dim.Percent(85),
-            Height = Dim.Percent(85),
+            Height = Dim.Percent(90),
             SchemeName = BaseScheme,
             BorderStyle = LineStyle.Rounded
         };
@@ -261,7 +280,8 @@ public static class TuiApplication
         var password = new TextField { X = 12, Y = 3, Width = Dim.Fill(2), Secret = true, SchemeName = BaseScheme };
         var discussionReply = new TextField { X = 12, Y = 5, Width = Dim.Fill(2), SchemeName = BaseScheme };
         var oralScript = new TextField { X = 12, Y = 7, Width = Dim.Fill(2), SchemeName = BaseScheme };
-        var courseFrame = new FrameView { Title = "教程", X = 2, Y = 9, Width = Dim.Fill(2), Height = Dim.Fill(5), BorderStyle = LineStyle.Rounded };
+        var includeExtraUnits = CreateExtraUnitsCheckBox(() => Confirm(app, "完成目标外的单元", "确定勾选“完成目标外的单元”？\n除必修目标单元外，还将完成教程中其余目标外单元的所有支持任务。"));
+        var courseFrame = new FrameView { Title = "教程", X = 2, Y = 11, Width = Dim.Fill(2), Height = Dim.Fill(5), BorderStyle = LineStyle.Rounded };
         var courseList = new ListView { Width = Dim.Fill(), Height = Dim.Fill(), SchemeName = BaseScheme };
         courseFrame.Add(courseList);
         var message = new Label { X = 2, Y = Pos.AnchorEnd(4), Width = Dim.Fill(2), Height = 2, SchemeName = ErrorScheme };
@@ -285,7 +305,7 @@ public static class TuiApplication
                 var choice = courses[selected];
                 if (!LearningJob.IsCourseOpen(choice, DateTimeOffset.UtcNow)) { message.Text = "该课程尚未开始、已结束或已归档。"; return; }
                 if (jobs.Any(x => x.IsSameTarget(user, choice) && x.Execution?.IsCompleted == false)) { message.Text = "该教程的任务正在运行。"; return; }
-                jobs.Add(new LearningJob(api, user, choice, demo, new LearningOptions(discussionReply.Text, oralScript.Text)));
+                jobs.Add(new LearningJob(api, user, choice, demo, new LearningOptions(discussionReply.Text, oralScript.Text, includeExtraUnits.Value == CheckState.Checked)));
                 transferred = true;
                 app.RequestStop(dialog);
                 return;
@@ -331,14 +351,15 @@ public static class TuiApplication
             new Label { Text = "密码", X = 2, Y = 3 }, password,
             new Label { Text = "讨论回复", X = 2, Y = 5 }, discussionReply,
             new Label { Text = "口语稿", X = 2, Y = 7 }, oralScript,
+            new Label { Text = "额外单元", X = 2, Y = 9 }, includeExtraUnits,
             courseFrame, message, submit, close);
         if (preview)
         {
             app.AddTimeout(TimeSpan.FromMilliseconds(100), () =>
             {
                 oralScript.Text = "My own oral script.";
-                var options = new LearningOptions(discussionReply.Text, oralScript.Text);
-                if (options.OralScript != "My own oral script." || options.DiscussionReply != "")
+                var options = new LearningOptions(discussionReply.Text, oralScript.Text, includeExtraUnits.Value == CheckState.Checked);
+                if (options.OralScript != "My own oral script." || options.DiscussionReply != "" || options.IncludeExtraUnits)
                     throw new InvalidOperationException("口语稿输入框配置验证失败。");
                 return false;
             });

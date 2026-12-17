@@ -36,6 +36,9 @@ public sealed class DemoHandler : HttpMessageHandler
     public List<JsonNode> SubmittedBodies { get; } = [];
     public int UploadedRecordings { get; private set; }
     public int SpeechPartCount { get; init; } = 2;
+    public bool IncludeExtraUnit { get; init; }
+    public bool ExtraUnitInTotal { get; init; }
+    public HashSet<string> InitiallyFinished { get; } = [];
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -60,19 +63,31 @@ public sealed class DemoHandler : HttpMessageHandler
         else if (path.EndsWith("/courseStudyStrategy/detail", StringComparison.Ordinal))
             result = Envelope(Json.Parse("""{"courseUnitStrategyList":[{"unitId":"unit-1","requiredTask":["task-read","task-choice","task-writing","task-discussion"],"studyStartTime":0,"studyEndTime":0}]}"""));
         else if (path.EndsWith("/totalAndUnitSituation", StringComparison.Ordinal))
-            result = Envelope(Json.Parse($$"""{"totalDetail":{"finishProgress":{{finished.Count * 25}}},"unitList":[{"nodeId":"unit-1","caption":"Unit 1","name":"Learning English","finishProgress":{{finished.Count * 25}}}]}"""));
+        {
+            var unit1Done = new[] { "task-read", "task-choice", "task-writing", "task-discussion" }.Count(id => finished.Contains(id) || InitiallyFinished.Contains(id));
+            var units = new JsonArray(new JsonObject { ["nodeId"] = "unit-1", ["caption"] = "Unit 1", ["name"] = "Learning English", ["finishProgress"] = unit1Done * 25 });
+            if (IncludeExtraUnit && ExtraUnitInTotal)
+                units.Push(new JsonObject { ["nodeId"] = "unit-2", ["caption"] = "Unit 2", ["name"] = "Extra Unit", ["finishProgress"] = 0 });
+            result = Envelope(new JsonObject { ["totalDetail"] = new JsonObject { ["finishProgress"] = unit1Done * 25 }, ["unitList"] = units });
+        }
         else if (path.Contains("/course_progress/", StringComparison.Ordinal))
         {
             var leafs = new JsonObject();
-            foreach (var id in new[] { "task-read", "task-choice", "task-writing", "task-discussion" })
+            var ids = path.Contains("/unit-2/", StringComparison.Ordinal)
+                ? new[] { "extra-read", "extra-choice", "extra-upload" }
+                : new[] { "task-read", "task-choice", "task-writing", "task-discussion" };
+            foreach (var id in ids)
                 leafs[id] = Json.Parse("""{"strategies":{"start_time":0,"end_time":0,"required":true}}""");
             result = new JsonObject { ["code"] = 0, ["rt"] = new JsonObject { ["leafs"] = leafs } };
         }
         else if (path.EndsWith("/unitTaskSituation", StringComparison.Ordinal))
         {
             var list = new JsonArray();
-            foreach (var id in new[] { "task-read", "task-choice", "task-writing", "task-discussion" })
-                list.Push(new JsonObject { ["nodeId"] = id, ["finishProgress"] = finished.Contains(id) ? 100 : 0 });
+            var ids = request.RequestUri.Query.Contains("nodeId=unit-2", StringComparison.Ordinal)
+                ? new[] { "extra-read", "extra-choice", "extra-upload" }
+                : new[] { "task-read", "task-choice", "task-writing", "task-discussion" };
+            foreach (var id in ids)
+                list.Push(new JsonObject { ["nodeId"] = id, ["finishProgress"] = finished.Contains(id) || InitiallyFinished.Contains(id) ? 100 : 0 });
             result = Envelope(new JsonObject { ["list"] = list });
         }
         else if (path.Contains("/v3/content/", StringComparison.Ordinal))
@@ -167,6 +182,26 @@ public sealed class DemoHandler : HttpMessageHandler
             tree["units"]![0]!["children"]![3]!["base"] = ExtraType;
             if (Protocol.SpeechTypes.Contains(ExtraType)) tree["units"]![0]!["children"]![3]!["question_num"] = 2;
             tree["units"]![0]!["children"]![3]!["name"] = ExtraType == "discussion" ? "讨论" : "文件上传";
+            if (IncludeExtraUnit)
+            {
+                tree["units"]!.Array().Push(Json.Parse("""
+                {
+                    "id": "unit-2",
+                    "name": "Extra Unit",
+                    "children": [
+                        {
+                            "id": "extra-sec",
+                            "name": "Section A",
+                            "children": [
+                                {"id": "extra-read", "name": "额外阅读", "base": "rich-text-read", "question_num": 0},
+                                {"id": "extra-choice", "name": "额外单选", "base": "single-choice", "question_num": 1}
+                            ]
+                        },
+                        {"id": "extra-upload", "name": "额外上传", "base": "multi-file-upload", "question_num": 1}
+                    ]
+                }
+                """));
+            }
             result["course"] = tree.ToJsonString();
         }
         if (path.Contains("/v3/answer/", StringComparison.Ordinal) && path.Contains("task-choice", StringComparison.Ordinal) && ChoiceType == "multichoice" && !EmptyAnswer)

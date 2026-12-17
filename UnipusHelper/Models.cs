@@ -22,7 +22,7 @@ public sealed record CourseChoice(string CourseName, long Start, long End, bool 
     public string CurriculaId { get; init; } = "";
     public string Label => $"{CourseName} / {Resource.Name} ({Resource.FinishedPoints}/{Resource.TotalPoints})";
 }
-public sealed record LearningOptions(string DiscussionReply = "", string OralScript = "");
+public sealed record LearningOptions(string DiscussionReply = "", string OralScript = "", bool IncludeExtraUnits = false);
 public sealed record DiscussionScope(string CourseId, string TaskId, string ClassId, string CurriculaId);
 public sealed record GetDiscussionTopicsRequest(DiscussionScope Scope, int Page = 1, int PageSize = 20);
 public sealed record DiscussionTopic(long Id, bool IsOwner);

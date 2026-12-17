@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Terminal.Gui.Views;
 using UnipusHelper;
 using UnipusHelper.Speech;
 using App = UnipusHelper.Program;
@@ -635,6 +636,61 @@ await Test("Video dubbing can share a multi-question group with a text question"
     Equal(2, body.Need("quesDatas").Array().Count);
     Equal(3, body.Need("thirdPartyJudges").Unwrap().Array().Count);
     Equal("text-instance", body["quesDatas"]![1]!["instanceId"].Text());
+});
+await Test("Extra units are skipped by default and completed when enabled (even if omitted from total progress)", async () =>
+{
+    var skippedHandler = new DemoHandler { IncludeExtraUnit = true, ExtraUnitInTotal = true };
+    using (var job = await CreateJob(skippedHandler))
+    {
+        job.Start();
+        await job.Execution!.WaitAsync(TimeSpan.FromSeconds(10));
+        Equal(3, skippedHandler.SubmitCalls);
+        Assert(!skippedHandler.SubmittedBodies.Any(b => b["groupId"].Text().StartsWith("extra-", StringComparison.Ordinal)), "extra unit must not run when disabled");
+    }
+
+    foreach (var inTotal in new[] { false, true })
+    {
+        var handler = new DemoHandler { IncludeExtraUnit = true, ExtraUnitInTotal = inTotal };
+        using var job = await CreateJob(handler, new LearningOptions(IncludeExtraUnits: true));
+        job.Start();
+        await job.Execution!.WaitAsync(TimeSpan.FromSeconds(10));
+        Equal(5, handler.SubmitCalls);
+        Equal(2, job.Snapshot().Skipped); // task-discussion + extra-upload
+        var submittedGroups = handler.SubmittedBodies.Select(b => b["groupId"].Text()).ToArray();
+        Assert(submittedGroups.Contains("extra-read"), "extra reading task must submit");
+        Assert(submittedGroups.Contains("extra-choice"), "extra choice task must submit");
+        Assert(!submittedGroups.Contains("extra-sec"), "container node must not submit");
+    }
+});
+await Test("Extra units still run when required units are already 100% complete", async () =>
+{
+    var handler = new DemoHandler { IncludeExtraUnit = true, ExtraUnitInTotal = true };
+    foreach (var id in new[] { "task-read", "task-choice", "task-writing", "task-discussion", "extra-read" })
+        handler.InitiallyFinished.Add(id);
+    using var job = await CreateJob(handler, new LearningOptions(IncludeExtraUnits: true));
+    job.Start();
+    await job.Execution!.WaitAsync(TimeSpan.FromSeconds(10));
+    Equal("已完成", job.Snapshot().State);
+    Equal(1, handler.SubmitCalls);
+    Equal("extra-choice", handler.SubmittedBodies.Single()["groupId"].Text());
+});
+await Test("Extra units checkbox requires confirmation to check and unchecks without prompting", () =>
+{
+    var prompts = 0;
+    var allow = false;
+    var checkBox = TuiApplication.CreateExtraUnitsCheckBox(() => { prompts++; return allow; });
+    Equal(CheckState.UnChecked, checkBox.Value);
+    checkBox.Value = CheckState.Checked;
+    Equal(1, prompts);
+    Equal(CheckState.UnChecked, checkBox.Value);
+    allow = true;
+    checkBox.Value = CheckState.Checked;
+    Equal(2, prompts);
+    Equal(CheckState.Checked, checkBox.Value);
+    checkBox.Value = CheckState.UnChecked;
+    Equal(2, prompts);
+    Equal(CheckState.UnChecked, checkBox.Value);
+    return Task.CompletedTask;
 });
 
 Console.WriteLine($"PASS: {passed} checks");

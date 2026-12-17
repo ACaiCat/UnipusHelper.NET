@@ -120,28 +120,31 @@ public sealed class LearningJob : IDisposable
             var required = await client.GetRequiredTasksAsync(new(choice.Resource.StrategyId, resourceId), ct);
             var strategies = required.ToDictionary(x => x.UnitId);
             var total = await GetProgressAsync(resourceId, ct);
+            var totalUnits = new Dictionary<string, UnitProgress>(StringComparer.Ordinal);
+            foreach (var unit in total.Units) totalUnits.TryAdd(unit.NodeId, unit);
             foreach (var unit in total.Units)
             {
                 await CheckpointAsync();
                 var unitId = unit.NodeId;
-                if (unit.FinishProgress >= 100 || !strategies.TryGetValue(unitId, out var strategy)) continue;
-                SetCurrent(unit.Caption + " " + unit.Name);
-                var times = await client.GetTaskTimesAsync(new(courseId, unitId, user.OpenId), ct);
-                var progress = await client.GetUnitProgressAsync(new(unitId, resourceId, user.AppUserId, user.SsoId), ct);
-                var progressIndex = Index(progress, x => x.NodeId, x => x.Children);
-                foreach (var taskId in strategy.RequiredTasks.Distinct())
+                if (unit.FinishProgress >= 100 || !strategies.TryGetValue(unitId, out var strategy) || strategy.RequiredTasks.Count == 0) continue;
+                await ProcessUnitAsync(courseId, resourceId, unitId, $"{unit.Caption} {unit.Name}".Trim(), strategy.RequiredTasks, strategy, nodes, ct);
+            }
+            if (options.IncludeExtraUnits)
+            {
+                foreach (var unit in tree.Units)
                 {
                     await CheckpointAsync();
-                    if (!progressIndex.TryGetValue(taskId, out var taskProgress)) { Skip(taskId, "缺少任务进度"); continue; }
-                    if (taskProgress.FinishProgress >= 100) continue;
-                    if (!nodes.TryGetValue(taskId, out var node)) { Skip(taskId, "课程目录未找到任务"); continue; }
-                    var types = node.Types;
-                    if (types.Count == 0) { Skip(taskId, "缺少题型"); continue; }
-                    var type = types[0];
-                    if (types.Any(t => !Protocol.Supported.Contains(t))) { Skip(taskId, "不支持的题型 " + string.Join(", ", types.Where(t => !Protocol.Supported.Contains(t)))); continue; }
-                    if (!times.TryGetValue(taskId, out var timing)) { Skip(taskId, "缺少任务开放时间"); continue; }
-                    if (!IsTaskOpen(timing, strategy, DateTimeOffset.UtcNow)) { Skip(taskId, "不在开放时间内"); continue; }
-                    await ProcessTaskAsync(courseId, taskId, node, timing, strategy, ct);
+                    var unitId = unit.Id;
+                    if (string.IsNullOrEmpty(unitId)) continue;
+                    if (strategies.TryGetValue(unitId, out var strategy) && strategy.RequiredTasks.Count > 0) continue;
+                    var taskIds = CollectLeafTaskIds(unit);
+                    if (taskIds.Count == 0) continue;
+                    var label = totalUnits.TryGetValue(unitId, out var unitProgress)
+                        ? $"{unitProgress.Caption} {unitProgress.Name}".Trim()
+                        : unit.Name;
+                    if (string.IsNullOrWhiteSpace(label)) label = unitId;
+                    Log($"开始额外单元：{label}");
+                    await ProcessUnitAsync(courseId, resourceId, unitId, label, taskIds, strategy ?? new UnitStrategy(unitId, [], 0, 0), nodes, ct);
                 }
             }
             await CheckpointAsync();
@@ -162,6 +165,43 @@ public sealed class LearningJob : IDisposable
             SetCurrent(ex.Message);
             LogError(ex is OperationCanceledException ? "请求超时，请检查网络后重新添加任务。" : ex.Message);
         }
+    }
+
+    private async Task ProcessUnitAsync(string courseId, string resourceId, string unitId, string unitLabel, IReadOnlyList<string> taskIds, UnitStrategy strategy, Dictionary<string, CourseNode> nodes, CancellationToken ct)
+    {
+        SetCurrent(unitLabel);
+        var times = await client.GetTaskTimesAsync(new(courseId, unitId, user.OpenId), ct);
+        var progress = await client.GetUnitProgressAsync(new(unitId, resourceId, user.AppUserId, user.SsoId), ct);
+        var progressIndex = Index(progress, x => x.NodeId, x => x.Children);
+        foreach (var taskId in taskIds.Distinct(StringComparer.Ordinal))
+        {
+            await CheckpointAsync();
+            if (!progressIndex.TryGetValue(taskId, out var taskProgress)) { Skip(taskId, "缺少任务进度"); continue; }
+            if (taskProgress.FinishProgress >= 100) continue;
+            if (!nodes.TryGetValue(taskId, out var node)) { Skip(taskId, "课程目录未找到任务"); continue; }
+            var types = node.Types;
+            if (types.Count == 0 || types.All(string.IsNullOrWhiteSpace)) { Skip(taskId, "缺少题型"); continue; }
+            if (types.Any(t => !Protocol.Supported.Contains(t))) { Skip(taskId, "不支持的题型 " + string.Join(", ", types.Where(t => !Protocol.Supported.Contains(t)))); continue; }
+            if (!times.TryGetValue(taskId, out var timing)) { Skip(taskId, "缺少任务开放时间"); continue; }
+            if (!IsTaskOpen(timing, strategy, DateTimeOffset.UtcNow)) { Skip(taskId, "不在开放时间内"); continue; }
+            await ProcessTaskAsync(courseId, taskId, node, timing, strategy, ct);
+        }
+    }
+
+    private static IReadOnlyList<string> CollectLeafTaskIds(CourseNode unit)
+    {
+        var ids = new List<string>();
+        void Visit(CourseNode node)
+        {
+            if (node.Children.Count == 0)
+            {
+                if (!string.IsNullOrEmpty(node.Id)) ids.Add(node.Id);
+                return;
+            }
+            foreach (var child in node.Children) Visit(child);
+        }
+        foreach (var child in unit.Children) Visit(child);
+        return ids.Distinct(StringComparer.Ordinal).ToArray();
     }
 
     private Task<CourseProgress> GetProgressAsync(string resourceId, CancellationToken ct) => client.GetCourseProgressAsync(new(resourceId, user.AppUserId), ct);
